@@ -187,14 +187,30 @@ Panel {
     function status(): string { return JSON.stringify(sony.state) }
   }
 
-  BarIconButton {
+  // The last model name seen, so the bar still says "XM4" while the headphones
+  // are away and the helper reports no name.
+  property string lastDeviceName: ""
+  Connections {
+    target: sony
+    function onStateChanged() {
+      if (sony.state && sony.state.name) root.lastDeviceName = String(sony.state.name)
+    }
+  }
+
+  // A text label ("XM4 NC") rather than a headphones glyph, which read too much
+  // like the volume icon beside it. WidgetButton draws plain text at bar size;
+  // BarIconButton would squeeze the whole string into one icon's box. The
+  // battery shows only when low (showBattery), tinted urgent.
+  WidgetButton {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: Model.barText(sony.state, root.showBattery, root.vertical)
-    slotSize: Style.bar.iconSlot * (root.showBattery && !root.vertical && sony.connected ? 2 : 1)
+    text: root.vertical
+      ? Model.modelShort(sony.state && sony.state.name ? sony.state.name : root.lastDeviceName)
+      : Model.barLabel(sony.state, root.showBattery, root.lastDeviceName)
     tooltipText: Model.tooltip(sony.state)
-    foreground: sony.connected ? root.barForeground : Qt.darker(root.barForeground, 1.6)
+    foreground: !sony.connected ? Qt.darker(root.barForeground, 1.6)
+      : (root.showBattery && Model.batteryLow(sony.state) ? root.urgent : root.barForeground)
 
     onPressed: function(buttonCode) {
       if (buttonCode === Qt.RightButton) sony.cycleMode()

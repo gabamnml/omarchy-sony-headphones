@@ -27,10 +27,10 @@
       {
         "key": "showBattery",
         "type": "enum",
-        "label": "Battery in the bar",
+        "label": "Low battery in the bar",
         "options": ["On", "Off"],
         "defaultValue": "On",
-        "description": "Show the battery percentage next to the headphones icon."
+        "description": "Show the battery percentage in the bar, in the urgent colour, once it drops to 20% or below. It is always in the tooltip and the panel."
       },
       {
         "key": "address",

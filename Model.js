@@ -108,11 +108,41 @@ function heroMeta(state) {
   return parts.join(" · ")
 }
 
-function barText(state, showBattery, vertical) {
-  var icon = modeIcon(state ? state.nc_mode : null, state && state.connected)
-  if (!showBattery || vertical || !state || !state.connected) return icon
-  var battery = batteryText(state.battery, false)
-  return battery === "" ? icon : battery + " " + icon
+// The bar says what the widget is in words rather than a headphones glyph,
+// which reads too much like the volume icon beside it: "XM4 NC".
+var LOW_BATTERY = 20
+var MODE_SHORT = {
+  "noise-cancelling": "NC",
+  "ambient-sound": "AMB",
+  "wind-noise-reduction": "WIND",
+  "off": "OFF"
+}
+
+// "WH-1000XM4" -> "XM4"; any other name -> "Sony". Bounded and plain.
+function modelShort(name) {
+  var match = /XM\s*(\d{1,2})/i.exec(String(name || ""))
+  return match ? "XM" + match[1] : "Sony"
+}
+
+function modeShort(mode) {
+  return MODE_SHORT[mode] || ""
+}
+
+function batteryLow(state) {
+  return !!state && state.connected === true && typeof state.battery === "number"
+    && state.battery >= 0 && state.battery <= LOW_BATTERY
+}
+
+// lastName keeps the model on the bar while the headphones are away, when the
+// helper no longer reports a name.
+function barLabel(state, showBattery, lastName) {
+  var model = modelShort(state && state.name ? state.name : lastName)
+  if (!state || !state.connected) return model
+  var parts = [model]
+  var mode = modeShort(state.nc_mode)
+  if (mode !== "") parts.push(mode)
+  if (showBattery && batteryLow(state)) parts.push(batteryText(state.battery, false))
+  return parts.join(" ")
 }
 
 function tooltip(state) {

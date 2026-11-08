@@ -10,9 +10,10 @@ hundred lines of dependency-free Python.
 
 ![The panel, on a WH-1000XM4](preview.png)
 
-The widget sits in the bar with the battery reading beside it, and the icon
-follows the mode — headphones while noise cancelling, an ear in ambient sound,
-struck through when the headphones are off or away.
+The widget sits in the bar as a short text label — the model and the listening
+mode, such as `XM4 NC`, `XM4 AMB` or `XM4 OFF` — so it never reads as the volume
+icon beside it. It dims when the headphones are away, and the battery joins it
+in the urgent colour once it drops to 20% or below (`XM4 NC 15%`).
 
 ![The widget in the bar](docs/bar.png)
 
@@ -115,7 +116,7 @@ Configured from the shell's widget settings, or directly on the entry in
 
 | Key | Default | Meaning |
 |---|---|---|
-| `showBattery` | `On` | Show the battery percentage next to the icon |
+| `showBattery` | `On` | Show the battery percentage in the bar once it is low (20% or below) |
 | `address` | — | Pin a MAC address when several Sony devices are connected |
 
 ## The command line
