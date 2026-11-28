@@ -43,8 +43,21 @@ var EQ_PRESETS_V2 = [
   { value: "custom", label: "Custom" }
 ]
 
-function eqPresets(protocol) {
+// protocol v2 with equalizer subtype 0 is the WH-1000XM5's classic table.
+// Every other v2 device, including the WH-1000XM6, uses the newer presets.
+// A missing subtype keeps the v2 table: that is what an XM6-shaped device
+// answers, and what the panel showed before the subtype was known.
+function eqPresets(protocol, eqSubtype) {
+  if (protocol === "v2" && (eqSubtype === 0 || eqSubtype === "0")) return EQ_PRESETS
   return protocol === "v2" ? EQ_PRESETS_V2 : EQ_PRESETS
+}
+
+// The codecs PipeWire can switch to right now, as dropdown options. They come
+// from the helper best first; nothing is listed that is not on offer.
+function codecOptions(codecs) {
+  var options = []
+  for (var i = 0; i < (codecs || []).length; i++) options.push({ value: codecs[i], label: codecs[i] })
+  return options
 }
 
 var AUTO_POWER_OFF = [
@@ -158,6 +171,9 @@ function rowsFor(state) {
   }
   if (supports(features, "dsee")) rows.push("dsee")
   if (supports(features, "connection-quality")) rows.push("connection-quality")
+  // The codec is PipeWire's, not a headphone feature, so it follows the card
+  // rather than the model table. No card, no row.
+  if ((state.codecs || []).length > 0) rows.push("codec")
   if (supports(features, "speak-to-chat")) {
     rows.push("stc")
     if (state.speak_to_chat) {
@@ -382,6 +398,7 @@ var ROW_SETTING_KEYS = {
   "bgm-room-size": "bgm-room-size",
   "dsee": "dsee",
   "connection-quality": "connection-quality",
+  "codec": "codec",
   "stc": "speak-to-chat",
   "stc-sensitivity": "stc-sensitivity",
   "stc-timeout": "stc-timeout",

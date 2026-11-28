@@ -17,7 +17,7 @@ const source = readFileSync(join(here, "..", "Model.js"), "utf8")
 
 const names = [
   "MAX_AMBIENT_LEVEL", "LOG_LEVELS", "rowsFor", "hasRow", "supports",
-  "eqPresets", "autoPowerOffOptions", "nextLogging", "loggingLabel",
+  "eqPresets", "codecOptions", "autoPowerOffOptions", "nextLogging", "loggingLabel",
   "nextMode", "clampLevel", "deviceOptions", "playbackSource", "sessionLabel",
   "present", "hasState", "SESSION_IDLE_MIN", "SESSION_IDLE_MAX",
   "SESSION_IDLE_DEFAULT", "clampSessionIdle", "settingKeyForRow", "isPending",
@@ -309,6 +309,22 @@ test("playbackSource reads the reported source, then the playing flag", function
     playback_source: null,
     devices: [{ address: "AA:BB:CC:DD:EE:05", connected: true, playback: false }]
   })), "")
+})
+
+test("eqPresets uses the classic table for an XM5 equalizer subtype", function() {
+  var names = function(presets) { return presets.map(function(preset) { return preset.value }) }
+  assert.deepEqual(names(Model.eqPresets("v2", 0)), names(Model.eqPresets("v1")))
+  assert.deepEqual(names(Model.eqPresets("v2", "0")), names(Model.eqPresets("v1")))
+  assert.notDeepEqual(names(Model.eqPresets("v2", 4)), names(Model.eqPresets("v1")))
+})
+
+test("a codec row appears only while PipeWire is offering codecs", function() {
+  assert.ok(!Model.hasRow(Model.rowsFor(xm4()), "codec"))
+  assert.ok(Model.hasRow(Model.rowsFor(xm4({ codecs: ["LDAC", "SBC"] })), "codec"))
+  assert.deepEqual(Model.codecOptions(["LDAC", "SBC"]), [
+    { value: "LDAC", label: "LDAC" },
+    { value: "SBC", label: "SBC" }
+  ])
 })
 
 test("eqPresets follows the protocol", function() {

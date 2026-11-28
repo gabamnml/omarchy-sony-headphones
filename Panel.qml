@@ -52,6 +52,7 @@ Panel {
   // anything else are not drawn: a control that silently does nothing is worse
   // than one that is not offered.
   readonly property var features: sony.state.features || []
+  readonly property bool hasCodecs: !!sony.state.codecs && sony.state.codecs.length > 0
   function supports(feature) { return Model.supports(features, feature) }
 
   property int cursorIndex: -1
@@ -128,13 +129,15 @@ Panel {
     } else if (key === "level") {
       sony.setAmbientLevel(sony.ambientLevel + direction)
     } else if (key === "eq") {
-      sony.choose("eq", "eq_preset", stepOption(Model.eqPresets(sony.state.protocol), sony.state.eq_preset, direction))
+      sony.choose("eq", "eq_preset", stepOption(Model.eqPresets(sony.state.protocol, sony.state.eq_subtype), sony.state.eq_preset, direction))
     } else if (key === "listening-mode") {
       sony.choose("listening-mode", "listening_mode", stepOption(Model.LISTENING_MODE, sony.state.listening_mode, direction))
     } else if (key === "bgm-room-size") {
       sony.choose("bgm-room-size", "bgm_room_size", stepOption(Model.BGM_ROOM_SIZE, sony.state.bgm_room_size, direction))
     } else if (key === "connection-quality") {
       sony.choose("connection-quality", "connection_quality", stepOption(Model.CONNECTION_QUALITY, sony.state.connection_quality, direction))
+    } else if (key === "codec") {
+      sony.choose("codec", "a2dp_codec", stepOption(Model.codecOptions(sony.state.codecs), sony.state.a2dp_codec, direction))
     } else if (key === "stc-sensitivity") {
       sony.choose("stc-sensitivity", "stc_sensitivity", stepOption(Model.STC_SENSITIVITY, sony.state.stc_sensitivity, direction))
     } else if (key === "stc-timeout") {
@@ -461,14 +464,14 @@ Panel {
           }
 
           PanelSeparator {
-            visible: sony.showing && (root.supports("equalizer") || root.supports("listening-mode") || root.supports("dsee") || root.supports("connection-quality"))
+            visible: sony.showing && (root.supports("equalizer") || root.supports("listening-mode") || root.supports("dsee") || root.supports("connection-quality") || root.hasCodecs)
             foreground: root.foreground
           }
 
           // -- sound ----------------------------------------------------
 
           Column {
-            visible: sony.showing && (root.supports("equalizer") || root.supports("listening-mode") || root.supports("dsee") || root.supports("connection-quality"))
+            visible: sony.showing && (root.supports("equalizer") || root.supports("listening-mode") || root.supports("dsee") || root.supports("connection-quality") || root.hasCodecs)
             width: parent.width
             spacing: Style.space(8)
 
@@ -482,7 +485,7 @@ Panel {
               rowKey: "eq"
               visible: Model.hasRow(rows, "eq")
               label: "Equalizer"
-              options: Model.eqPresets(sony.state.protocol)
+              options: Model.eqPresets(sony.state.protocol, sony.state.eq_subtype)
               value: String(sony.state.eq_preset || "off")
               onPicked: function(value) { sony.choose("eq", "eq_preset", value) }
               tip: "Equalizer preset — the tone curve the headphones apply"
@@ -523,7 +526,17 @@ Panel {
               options: Model.CONNECTION_QUALITY
               value: String(sony.state.connection_quality || "sound-quality")
               onPicked: function(value) { sony.choose("connection-quality", "connection_quality", value) }
-              tip: "Bluetooth quality — trade bitrate for a stronger link, or the other way around"
+              tip: "Connection priority — sound quality (LDAC) or a stable connection. The CLI also accepts priority."
+            }
+
+            DropdownRow {
+              rowKey: "codec"
+              visible: Model.hasRow(rows, "codec")
+              label: "Codec"
+              options: Model.codecOptions(sony.state.codecs)
+              value: String(sony.state.a2dp_codec || "")
+              onPicked: function(value) { sony.choose("codec", "a2dp_codec", value) }
+              tip: "Audio codec — the A2DP profile PipeWire is using. Only codecs on offer right now are listed."
             }
           }
 

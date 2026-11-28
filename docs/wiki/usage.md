@@ -122,16 +122,17 @@ model that does not honour one does not get the row.
 |---|---|
 | Noise cancelling / Ambient sound / Wind noise reduction / Off | Wind noise reduction appears only on models that report it |
 | Ambient level | 0–20, with Focus on Voice |
-| Equalizer | Eight tone presets plus Off and Manual; custom bands via the CLI, which also accepts the v1-only `custom-1` and `custom-2` preset codes. A v2 device has its own table — Off, Heavy, Clear, Hard, Soft and Custom — with a ten-band custom curve via the CLI |
+| Equalizer | v1 and the WH-1000XM5 keep the classic table (Off, Bright, Excited, Mellow, Relaxed, Vocal, Treble boost, Bass boost, Speech, Manual) and a six-band curve. The WH-1000XM6 uses Off, Heavy, Clear, Hard, Soft and Custom, with a ten-band curve via the CLI |
 | DSEE Extreme | Upscaling of compressed audio |
-| Connection quality | Prioritize sound quality (LDAC) or a stable connection (SBC); v2 only |
+| Connection priority | Sound quality (LDAC) or a stable connection. v2 only. The panel calls the row Bluetooth quality. CLI: `connection-quality` (`sound-quality` or `stable`) or the alias `priority` (`sound-quality` or `connection`). The WH-1000XM5 answers this on audio subtype 0x00; the WH-1000XM6 on subtype 0x02. A stable connection drops LDAC until PipeWire's audio link is set up again; the helper reconnects that profile if the headphones do not |
+| Codec | The A2DP profile PipeWire is using. Listed only when the card offers some: LDAC, aptX HD, aptX, AAC, LC3, SBC-XQ, SBC. A switch counts once PipeWire reports it; another device already streaming that codec is the usual reason it does not |
 | Listening mode | Standard, Background music or Cinema — Background music also picks the room it simulates (My Room, Living Room, Cafe); v2 only |
 | Multipoint | List connected devices and switch which one plays; v2 only (verified on the WH-1000XM6) |
 | Speak-to-Chat | On/off, sensitivity, resume timeout, voice focus where the model offers it |
 | Pause when taken off, voice guidance | Voice guidance on v1 everywhere, on v2 only the WH-1000XM5/XM6 |
-| Touch controls | On models that allow it — not the WH-1000XM4 |
-| Automatic power off | Never or when taken off; timers on models that honour them |
-| Battery, firmware, codec | Read-only |
+| Touch controls | On models that allow it — not the WH-1000XM4. The WH-1000XM5's panel is a named settings slot; switching it off asks the headphones for confirmation and they may drop the link to apply it |
+| Automatic power off | Never or when taken off; timers on models that honour them. `power-off` turns a v1 headset or a WH-1000XM5 off |
+| Battery, firmware | Read-only. The headphones' codec byte is read-only; choosing a codec is the Codec row |
 
 Background music is unavailable while a digital assistant is set: Sound Connect
 greys the setting out with "check Voice control / Voice assistant", and writing
@@ -204,6 +205,9 @@ bin/sony-headphones set eq-bands "0,1,2,3,4,5,6,-1,-2,-3"  # v2: 10 bands, -6..6
 bin/sony-headphones set dsee toggle
 bin/sony-headphones set connection-quality sound-quality
 bin/sony-headphones set connection-quality stable
+bin/sony-headphones set priority connection          # alias of connection-quality stable
+bin/sony-headphones set codec LDAC                   # PipeWire profile currently on offer
+bin/sony-headphones set codec SBC-XQ
 bin/sony-headphones set listening-mode cinema
 bin/sony-headphones set listening-mode background-music
 bin/sony-headphones set bgm-room-size cafe

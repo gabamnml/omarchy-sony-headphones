@@ -512,15 +512,23 @@ class TestProtocolNegotiation(unittest.TestCase):
             self.assertIsNone(sonyhp.V1Protocol().negotiate(link))
         write.assert_not_called()
 
-    def test_v2_negotiation_runs_the_three_dialect_probes(self):
+    def test_v2_negotiation_runs_the_dialect_probes(self):
         link = sonyhp.Link("AA:BB:CC:DD:EE:FF")
-        with mock.patch.object(link, "select_asc_subtype") as asc, \
-                mock.patch.object(link, "select_eq_subtype") as eq, \
-                mock.patch.object(link, "select_bgm_subtype") as bgm:
+        called = []
+
+        def record(name):
+            def inner(*_args, **_kwargs):
+                called.append(name)
+            return inner
+
+        with mock.patch.object(link, "discover_capabilities", side_effect=record("discover")), \
+                mock.patch.object(link, "select_asc_subtype", side_effect=record("asc")), \
+                mock.patch.object(link, "select_eq_subtype", side_effect=record("eq")), \
+                mock.patch.object(link, "select_bgm_subtype", side_effect=record("bgm")), \
+                mock.patch.object(link, "select_connection_quality_subtype",
+                                  side_effect=record("connection")):
             sonyhp.V2Protocol().negotiate(link)
-        asc.assert_called_once_with()
-        eq.assert_called_once_with()
-        bgm.assert_called_once_with()
+        self.assertEqual(called, ["discover", "asc", "eq", "bgm", "connection"])
 
     def test_establish_negotiates_through_the_adapter(self):
         link = sonyhp.Link("AA:BB:CC:DD:EE:FF")

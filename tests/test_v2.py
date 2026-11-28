@@ -407,13 +407,20 @@ class TestV2Settings(unittest.TestCase):
             sonyhp.setting_requests_v2(self.state(), "eq-bands", "1,2,3")
 
     def test_the_zero_equalizer_subtype_is_not_collapsed_to_the_default(self):
+        # Subtype 0x00 is the WH-1000XM5's classic table, not a missing value
+        # to be replaced with the XM6 default (0x04). "clear" and ten bands
+        # belong to that default; subtype 0 takes the classic names and six bands.
         state = self.state()
         state["eq_subtype"] = 0
-        for key, value in (("eq", "clear"), ("eq-bands", "0,0,0,0,0,0,0,0,0,0")):
+        for key, value in (("eq", "vocal"), ("eq-bands", "0,0,0,0,0,0")):
             with self.subTest(key=key):
                 requests = sonyhp.setting_requests_v2(state, key, value)
                 self.assertEqual(requests[0][1][1], 0x00)
                 self.assertEqual(requests[1][1], bytes([sonyhp.V2_EQ_GET, 0x00]))
+        xm6 = self.state()
+        xm6["eq_subtype"] = 4
+        ten = sonyhp.setting_requests_v2(xm6, "eq", "clear")
+        self.assertEqual(ten[0][1][1], 0x04)
 
     def test_a_reported_sensitivity_survives_the_next_write(self):
         for byte in (0x01, 0x03):

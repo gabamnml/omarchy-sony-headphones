@@ -85,8 +85,9 @@ nothing is worse than one that is not offered.
 
 | Model | Status |
 |---|---|
-| WH-1000XM6 | Verified on hardware: battery, noise cancelling, ambient sound (level and voice focus), the equalizer, DSEE Extreme, Bluetooth connection quality, listening mode (Standard, Background music and Cinema), multipoint (listing paired devices and switching which one plays), Speak-to-Chat, pause-when-taken-off and auto power off, with the active codec and firmware read out |
-| WH-1000XM5, WF-1000XM5, LinkBuds | Same v2 command set; battery, noise cancelling and ambient sound should work — reports welcome |
+| WH-1000XM6 | Verified on hardware: battery, noise cancelling, ambient sound (level and voice focus), the ten-band equalizer, DSEE Extreme, Bluetooth connection priority (audio subtype 0x02), listening mode, multipoint, Speak-to-Chat, pause-when-taken-off and auto power off. Codec selection is the computer's, through PipeWire |
+| WH-1000XM5 | Verified on hardware, firmware 2.5.1: the same everyday controls, with this model's own layouts — classic six-band equalizer, connection priority on audio subtype 0x00, and a touch panel that asks for confirmation before it switches off. Codec selection works here too |
+| WF-1000XM5, LinkBuds | Same v2 generation; battery, noise cancelling and ambient sound should work — reports welcome |
 | WH-CH720N | Noise cancelling and ambient sound captured on hardware; the remaining rows are reported — reports welcome |
 
 The per-model capability matrix — which of the known models accepts which
@@ -97,14 +98,15 @@ setting, and on what evidence — is in the [wiki](docs/wiki/index.md).
 | Setting | Notes |
 |---|---|
 | Noise cancelling / Ambient sound / Wind noise reduction / Off | Ambient level 0–20, with Focus on Voice |
-| Equalizer | Eight v1 tone presets plus Off and Manual; the v2 preset codes confirmed on the WH-1000XM6, with a ten-band custom curve via the CLI |
+| Equalizer | v1 and the WH-1000XM5: Off, Bright, Excited, Mellow, Relaxed, Vocal, Treble boost, Bass boost, Speech, Manual. WH-1000XM6: Off, Heavy, Clear, Hard, Soft, Custom, with a ten-band curve via the CLI |
 | DSEE Extreme | Upscaling of compressed audio |
-| Connection quality | Prioritize sound quality (LDAC) or a stable connection (SBC); v2 only |
-| Listening mode | Standard, Background music or Cinema; v2 only |
-| Multipoint | List connected devices and switch which one plays; v2 only, verified on the WH-1000XM6 |
+| Connection priority | Sound quality (LDAC) or a stable connection. v2 only. CLI: `connection-quality` with `sound-quality` or `stable`, or the alias `priority` with `sound-quality` or `connection`. A stable connection drops LDAC until the audio link renegotiates |
+| Codec | The A2DP profile PipeWire is using. The panel lists only what the card offers (LDAC, aptX HD, aptX, AAC, LC3, SBC-XQ, SBC). A switch counts once PipeWire reports it |
+| Listening mode | Standard, Background music or Cinema; WH-1000XM6 |
+| Multipoint | List connected devices and switch which one plays; verified on the WH-1000XM6 |
 | Speak-to-Chat | On/off, sensitivity, resume timeout, voice focus where the model offers it |
-| Touch controls, auto power off, pause when taken off, voice guidance | Where the model honours them — no touch panel on the WH-1000XM4, and voice guidance on v2 only the WH-1000XM5/XM6 |
-| Battery, firmware, codec | Read-only |
+| Touch controls, auto power off, pause when taken off, voice guidance | Where the model honours them. No touch panel on the WH-1000XM4. The WH-1000XM5's touch panel is found by name and reconnects to switch off. Voice guidance on v2 is the WH-1000XM5 and WH-1000XM6 |
+| Battery, firmware | Read-only. The headphones' own codec byte is read-only too; choosing one is the Codec row |
 
 Background music is unavailable while a digital assistant is set: Sound Connect
 greys the setting out with "check Voice control / Voice assistant", and writing
@@ -168,13 +170,16 @@ bin/sony-headphones --json status       # the same state as JSON
 bin/sony-headphones --address AA:BB:CC:DD:EE:FF status   # pick a device
 bin/sony-headphones probe               # diagnose the connection
 bin/sony-headphones cycle               # noise cancelling → ambient → off
-bin/sony-headphones power-off           # turn the headphones off (v1 only)
+bin/sony-headphones power-off           # turn the headphones off (v1, and the WH-1000XM5)
 bin/sony-headphones set nc ambient-sound
 bin/sony-headphones set ambient-level 12
-bin/sony-headphones set eq bass-boost             # v1 preset; v2 has its own table
-bin/sony-headphones set eq-bands "0,1,2,3,4,5,6,-1,-2,-3"  # v2: 10 bands, -6..6
+bin/sony-headphones set eq bass-boost             # v1 and WH-1000XM5; the XM6 has its own table
+bin/sony-headphones set eq heavy                  # WH-1000XM6 preset
+bin/sony-headphones set eq-bands "0,1,2,3,4,5,6,-1,-2,-3"  # XM6: 10 bands, -6..6
 bin/sony-headphones set dsee toggle
-bin/sony-headphones set connection-quality sound-quality
+bin/sony-headphones set connection-quality sound-quality   # or: stable
+bin/sony-headphones set priority connection                # same setting, XM5's names
+bin/sony-headphones set codec LDAC                         # PipeWire profile; also SBC, SBC-XQ, AAC, aptX, aptX HD, LC3
 bin/sony-headphones set listening-mode cinema
 bin/sony-headphones set playback-source AA:BB:CC:DD:EE:FF   # the multipoint peer to make active
 bin/sony-headphones set speak-to-chat on
@@ -213,8 +218,8 @@ Everything the headphones send is treated as untrusted input with fixed bounds,
 and no peer can keep the helper busy.
 
 Nothing here touches the network. The only things it talks to are the
-headphones and `bluetoothctl`, which is run from its absolute path with a
-minimal environment.
+headphones, `bluetoothctl`, and `pactl` when a codec change has to reach
+PipeWire. Both are run from their absolute paths with a minimal environment.
 
 The wire format, SDP discovery, capability handling, threat model and daemon
 design live in the [architecture wiki](docs/wiki/architecture.md).
@@ -319,9 +324,10 @@ widget can be driven end to end and every setting is round-tripped in the test
 suite:
 
 ```bash
-SONY_HEADPHONES_DEMO=1  bin/sony-headphones status   # a WH-1000XM4 stand-in
-SONY_HEADPHONES_DEMO=v2 bin/sony-headphones status   # a WH-1000XM6 stand-in
-SONY_HEADPHONES_DEMO=1  bin/sony-headphones watch    # the widget attaches to this
+SONY_HEADPHONES_DEMO=1   bin/sony-headphones status   # a WH-1000XM4 stand-in
+SONY_HEADPHONES_DEMO=xm5 bin/sony-headphones status   # a WH-1000XM5 stand-in
+SONY_HEADPHONES_DEMO=v2  bin/sony-headphones status   # a WH-1000XM6 stand-in
+SONY_HEADPHONES_DEMO=1   bin/sony-headphones watch    # the widget attaches to this
 ```
 
 Editing the QML reloads the widget on save. Editing `Model.js` does not — the
@@ -342,10 +348,18 @@ message framing was cross-checked against
 [SonyBridge](https://github.com/AmitRajput-Dev/SonyBridge), and the RFCOMM
 layer against [ohm-app's protocol notes](https://github.com/ohm-app/sony-headphones-bluetooth-documentation).
 
-The v2 voice-guidance framing is confirmed by the WH-1000XM6 capture
-above; its shape comes from itsgg/omarchy-headset's
-`docs/protocol.md` and Gadgetbridge's `SonyProtocolImplV2`, cross-checked
-against SonyHeadphonesClient and SonyBridge.
+The v2 voice-guidance framing is confirmed by the WH-1000XM6 capture;
+its shape comes from itsgg/omarchy-headset's `docs/protocol.md` and
+Gadgetbridge's `SonyProtocolImplV2`, cross-checked against
+SonyHeadphonesClient and SonyBridge.
+
+WH-1000XM6 support, the session-aware daemon and the verified-write path
+were contributed by [Felix Blume](https://github.com/feelxbloom). WH-1000XM5
+support, PipeWire codec selection and connection-priority handling were
+contributed by [Vitor Pacheco](https://github.com/vitorpacheco). The XM5
+layouts follow Sony's message definitions as recovered by
+[mos9527's SonyHeadphonesClient](https://github.com/mos9527/SonyHeadphonesClient)
+and were checked on a WH-1000XM5 running firmware 2.5.1.
 
 This is an independent project. Sony has nothing to do with it.
 

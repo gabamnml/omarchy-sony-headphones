@@ -695,6 +695,28 @@ lives in [adr/](adr/) and [wiki/architecture.md](wiki/architecture.md).
 | `connected_devices` | Connected Sony devices, briefly cached |
 | `find_device` | Pick the preferred or first connected device |
 
+### PipeWire codec and connection priority
+
+| Symbol | Role |
+| --- | --- |
+| `find_executable` | First executable candidate, used for `pactl` |
+| `pactl` | Run `pactl` from its absolute path with PATH, LC_ALL and a verified `XDG_RUNTIME_DIR` |
+| `bluez_card` | The PipeWire card for a Bluetooth address |
+| `a2dp_profiles` | codec name to A2DP profile, from the card's descriptions |
+| `codec_rank` | Best-first order for the codec list |
+| `audio_codecs` | Codecs on offer and the one in use, or empty |
+| `switch_codec` | Set the card profile and wait until PipeWire reports it |
+| `reconnect_audio` | Bounce the audio sink through `bluetoothctl` so PipeWire relearns codecs |
+| `wire_codec` | PipeWire codec name to the byte the headphones report |
+| `normalize_connection_quality` | `sound-quality`, `stable` or `connection` to the two wire values |
+| `settle_priority` | Wait for the codec list to change after a priority write, reconnecting audio if it does not |
+| `v2_discovery_requests` | Support-function lists, one per message type |
+| `v2_capability_requests` | Ask listed general-setting slots what they are |
+| `alert_confirmation` | The yes to a touch-panel-off confirmation, and nothing else |
+| `Reconnecting` | The headphones dropped the link on purpose to apply a change |
+| `CLI_SETTING_KEYS` | `SETTING_KEYS` plus `codec` and `priority` |
+| `DAEMON_REQUEST_TIMEOUT` | How long the CLI waits for the daemon (30 s, long enough for a priority change) |
+
 ### Transport classes
 
 | Symbol | Role |
@@ -730,7 +752,8 @@ lives in [adr/](adr/) and [wiki/architecture.md](wiki/architecture.md).
 | `Link.dispatch` / `Link.pump` | Fold frames into state; pump for a window |
 | `Link.notify_change` | Fan a state change made outside dispatch out to the owner via `on_change` |
 | `Link.request` / `Link.refresh` | Send a request list and settle |
-| `Link._select_subtype` / `select_asc_subtype` / `select_eq_subtype` / `select_bgm_subtype` | v2 dialect probes |
+| `Link._select_subtype` / `select_asc_subtype` / `select_eq_subtype` / `select_bgm_subtype` / `select_connection_quality_subtype` | v2 dialect probes |
+| `Link.discover_capabilities` / `read_audio_codecs` / `select_codec` | v2 support lists and the touch slot; PipeWire codecs; switch one |
 | `Link.poll_requests` / `Link.power_off` | Periodic liveness ask; power off via the adapter |
 | `configure_link` | Stamp device identity, then `Link.connect` |
 
@@ -742,7 +765,7 @@ lives in [adr/](adr/) and [wiki/architecture.md](wiki/architecture.md).
 | `parse_bool` | Boolean parser incl. `toggle` |
 | `next_nc_mode` | NC / ambient / off cycle |
 | `SETTING_FEATURES` | Setting key to required feature |
-| `V1_ONLY_SETTINGS` / `V2_ONLY_SETTINGS` | Keys each builder refuses across generations (v1-only is only `touch-sensor`; `voice-notifications` is on both, v2 scoped to WH-1000XM5/XM6) |
+| `V1_ONLY_SETTINGS` / `V2_ONLY_SETTINGS` | Keys each builder refuses across generations (touch is on both, so `V1_ONLY_SETTINGS` is empty; `voice-notifications` is on both, v2 scoped to WH-1000XM5/XM6) |
 | `SettingContext` | Named tuple of the shared preamble fields |
 | `_setting_context` | Shared gate: exclusivity, features, ambient and v2 discovery fields |
 | `setting_requests` | v1: key + value to requests |
@@ -767,8 +790,9 @@ lives in [adr/](adr/) and [wiki/architecture.md](wiki/architecture.md).
 | --- | --- |
 | `DemoDevice` / `DemoLink` | v1 stand-in device and link |
 | `DemoDeviceV2` / `DemoLinkV2` | v2 stand-in device and link (carries inverted `voice_notifications`) |
+| `DemoDeviceXM5` / `DemoLinkXM5` | WH-1000XM5 stand-in: classic equalizer, priority subtype 0x00, touch-panel confirmation |
 | `DemoDevice.stubborn` / `DemoDeviceV2.stubborn` | Opt-in flag (off by default) that acknowledges a write without changing the value |
-| `demo_mode` | Read `SONY_HEADPHONES_DEMO`; `v1`, `v2` or off |
+| `demo_mode` | Read `SONY_HEADPHONES_DEMO`; `v1`, `v2`, `xm5` or off |
 | `demo_link` | Build the stand-in Link for the selected demo |
 
 ### Logging and the trace file

@@ -306,6 +306,15 @@ V2_AUDIO_SUB_DSEE = 0x01
 V2_AUDIO_SUB_CONNECTION_QUALITY = 0x02
 V2_CONNECTION_QUALITY_SOUND = 0x00
 V2_CONNECTION_QUALITY_STABLE = 0x01
+# The WH-1000XM5 (firmware 2.5.1) reports the same choice on subtype 0x00 of
+# this family, not 0x02. The handshake asks both and keeps the one the device
+# answers. `connection` is that model's name for the stable-connection value.
+V2_AUDIO_SUB_CONNECTION_MODE = 0x00
+CONNECTION_QUALITY_ALIASES = {
+    "sound-quality": "sound-quality",
+    "stable": "stable",
+    "connection": "stable",
+}
 
 # The XM6's "listening mode" (standard / background music / cinema) also rides
 # this family, but it is not one value on the wire: Upmix Cinema and Background
@@ -383,6 +392,25 @@ V2_PERI_NOTIFY = 0x39
 V2_PERI_SET_EXTENDED = 0x3C
 V2_PERI_SUB_DEVICE_LIST = 0x02
 V2_PERI_SUB_SOURCE_SWITCH = 0x01
+
+# Support-function lists and the general-setting slots. A v2 device names what
+# it implements; the WH-1000XM5's touch panel is one of those slots, found by
+# the name the slot reports rather than by a fixed number. Turning that panel
+# off is refused unless the headphones may first ask for confirmation.
+SUPPORT_GET = 0x06
+SUPPORT_RET = 0x07
+SETTING_CAPABILITY_GET = 0xD0
+SETTING_CAPABILITY_RET = 0xD1
+ALERT_SET_STATUS = 0x94
+ALERT_SET_PARAM = 0x98
+ALERT_NOTIFY = 0x99
+ALERT_FIXED_MESSAGE = 0x00
+ALERT_TOUCH_PANEL_OFF = 0x0A
+ALERT_TOUCH_PANEL_OFF_RECONNECT = 0x0B
+TOUCH_PANEL_SETTING = b"TOUCH_PANEL_SETTING"
+FN_GENERAL_SETTINGS = (0xD1, 0xD2, 0xD3, 0xD4)
+# Power off on the XM5. The XM6 command set does not offer it.
+V2_POWER_OFF = 0x24
 
 # Ambient sound control subtypes. The device answers whichever dialect its
 # firmware speaks, and writes echo that subtype back rather than assuming one.
@@ -721,19 +749,32 @@ def v2_dsee_request(enabled: bool) -> tuple[int, bytes]:
     return req(bytes([V2_AUDIO_SET, V2_AUDIO_SUB_DSEE, 0x01 if enabled else 0x00]))
 
 
-def v2_connection_quality_get() -> tuple[int, bytes]:
-    return req(bytes([V2_AUDIO_GET, V2_AUDIO_SUB_CONNECTION_QUALITY]))
+def normalize_connection_quality(value: str) -> str:
+    """`sound-quality`, or the stable-connection value under either of its names."""
+    normalized = CONNECTION_QUALITY_ALIASES.get(str(value))
+    if normalized is None:
+        raise ValueError(
+            f"unknown connection quality {value!r}; expected one of "
+            "sound-quality, stable, connection"
+        )
+    return normalized
 
 
-def v2_connection_quality_request(value: str) -> tuple[int, bytes]:
+def v2_connection_quality_get(subtype: int = V2_AUDIO_SUB_CONNECTION_QUALITY) -> tuple[int, bytes]:
+    return req(bytes([V2_AUDIO_GET, subtype]))
+
+
+def v2_connection_quality_request(value: str,
+                                  subtype: int = V2_AUDIO_SUB_CONNECTION_QUALITY) -> tuple[int, bytes]:
     # The shared audio family splits DSEE Extreme (subtype 0x01) from connection
-    # quality (subtype 0x02), and connection quality is inverted: 0x00 is sound
-    # quality (LDAC) and 0x01 is a stable connection (SBC). v1 swaps these two
-    # subtypes, so BOOL_SETTINGS["dsee"] cannot be reused here.
-    if value not in ("sound-quality", "stable"):
-        raise ValueError(f"unknown connection quality {value!r}")
-    code = V2_CONNECTION_QUALITY_SOUND if value == "sound-quality" else V2_CONNECTION_QUALITY_STABLE
-    return req(bytes([V2_AUDIO_SET, V2_AUDIO_SUB_CONNECTION_QUALITY, code]))
+    # quality. On the WH-1000XM6 the quality subtype is 0x02; on the WH-1000XM5
+    # it is 0x00. Either way the value byte is inverted: 0x00 is sound quality
+    # (LDAC) and 0x01 is a stable connection (SBC). v1 swaps the DSEE subtypes,
+    # so BOOL_SETTINGS["dsee"] cannot be reused here.
+    normalized = normalize_connection_quality(value)
+    code = (V2_CONNECTION_QUALITY_SOUND if normalized == "sound-quality"
+            else V2_CONNECTION_QUALITY_STABLE)
+    return req(bytes([V2_AUDIO_SET, subtype, code]))
 
 
 def v2_cinema_get() -> tuple[int, bytes]:
@@ -817,12 +858,26 @@ def v2_eq_get(subtype: int = V2_EQ_SUBTYPE_DEFAULT) -> tuple[int, bytes]:
 
 
 def v2_eq_preset_request(preset: str, subtype: int = V2_EQ_SUBTYPE_DEFAULT) -> tuple[int, bytes]:
-    if preset not in V2_EQ_PRESETS:
+    # Subtype 0x00 is the WH-1000XM5's classic preset table (bright, vocal, …).
+    # Subtype 0x04 is the WH-1000XM6 table (heavy, clear, hard, soft, custom).
+    table = EQ_PRESETS if subtype == 0x00 else V2_EQ_PRESETS
+    if preset not in table:
         raise ValueError(f"unknown equalizer preset {preset!r}")
-    return req(bytes([V2_EQ_SET, subtype, V2_EQ_PRESETS[preset], 0x00]))
+    return req(bytes([V2_EQ_SET, subtype, table[preset], 0x00]))
 
 
 def v2_eq_bands_request(bands: list[int], subtype: int = V2_EQ_SUBTYPE_DEFAULT) -> tuple[int, bytes]:
+    if subtype == 0x00:
+        # The XM5 keeps v1's six-band curve: clear-bass plus five bands, offset
+        # by ten, named with the manual preset code.
+        if len(bands) != 6:
+            raise ValueError("expected 6 equalizer values: clear-bass and 5 bands")
+        for value in bands:
+            if value < -10 or value > 10:
+                raise ValueError("equalizer values must be between -10 and 10")
+        return req(bytes(
+            [V2_EQ_SET, subtype, EQ_PRESETS["manual"], 0x06] + [v + 10 for v in bands]
+        ))
     if len(bands) != V2_EQ_BAND_COUNT:
         raise ValueError(f"expected {V2_EQ_BAND_COUNT} equalizer bands")
     for value in bands:
@@ -893,9 +948,40 @@ def v2_source_switch_request(address: str) -> tuple[int, bytes]:
                MSG_COMMAND_2)
 
 
+def v2_discovery_requests() -> list[tuple[int, bytes]]:
+    """What the device supports, one list per message type."""
+    return [req(bytes([SUPPORT_GET, 0x00])), req(bytes([SUPPORT_GET, 0x00]), MSG_COMMAND_2)]
+
+
+def v2_capability_requests(state: dict) -> list[tuple[int, bytes]]:
+    """Ask each listed general-setting slot what it is.
+
+    The touch panel's slot number is not stable across models, so only slots
+    the device put in its support list are asked, and only a slot that names
+    itself TOUCH_PANEL_SETTING becomes a control.
+    """
+    listed = set((state.get("functions") or {}).get("table1") or ())
+    return [req(bytes([SETTING_CAPABILITY_GET, slot, 0x00]))
+            for slot in FN_GENERAL_SETTINGS if slot in listed]
+
+
+def alert_confirmation(msg_type: int, payload: bytes) -> tuple[int, bytes] | None:
+    """The yes to a touch-panel confirmation, if this frame is one.
+
+    Nothing else the headphones ask about is answered.
+    """
+    if (msg_type == MSG_COMMAND_1 and len(payload) == 4 and payload[0] == ALERT_NOTIFY
+            and payload[1] == ALERT_FIXED_MESSAGE
+            and payload[2] in (ALERT_TOUCH_PANEL_OFF, ALERT_TOUCH_PANEL_OFF_RECONNECT)):
+        return req(bytes([ALERT_SET_PARAM, ALERT_FIXED_MESSAGE, payload[2], 0x01]))
+    return None
+
+
 def v2_refresh_requests(subtype: int = V2_ASC_SUBTYPE_QUERY,
                         eq_subtype: int = V2_EQ_SUBTYPE_DEFAULT,
-                        bgm_subtype: int = V2_AUDIO_SUB_BGM) -> list[tuple[int, bytes]]:
+                        bgm_subtype: int = V2_AUDIO_SUB_BGM,
+                        connection_subtype: int = V2_AUDIO_SUB_CONNECTION_QUALITY,
+                        touch_slot: int | None = None) -> list[tuple[int, bytes]]:
     """Everything worth asking for after a v2 connect, in display order.
 
     Ambient sound is asked under the subtype the device answered during the
@@ -904,7 +990,7 @@ def v2_refresh_requests(subtype: int = V2_ASC_SUBTYPE_QUERY,
     background music are asked under their own discovered subtypes for the same
     reason.
     """
-    return [
+    requests = [
         req(bytes([V2_BATTERY_GET, V2_BATTERY_SINGLE])),
         v2_audio_codec_get(),
         # v2 firmware is still read with the v1 opcode, subtype 0x02.
@@ -916,16 +1002,20 @@ def v2_refresh_requests(subtype: int = V2_ASC_SUBTYPE_QUERY,
         v2_apo_get(),
         v2_stc_get(),
         v2_dsee_get(),
-        v2_connection_quality_get(),
+        v2_connection_quality_get(connection_subtype),
         v2_bgm_get(bgm_subtype),
         v2_cinema_get(),
         v2_device_list_get(),
         # Voice guidance. The 2-byte `46 01` is the Gadgetbridge-shaped
         # GET, never sent on-device; a WH-1000XM6 (firmware 3.1.5) was
         # captured answering the 3-byte `46 01 01` with `47 01 00 03`,
-        # so the refresh sends the captured 3-byte shape.
+        # so the refresh sends the captured 3-byte shape. The XM5 also
+        # answers this 3-byte form.
         req(bytes([VOICE_NOTIFICATIONS_GET, 0x01, 0x01]), MSG_COMMAND_2),
     ]
+    if touch_slot is not None:
+        requests.append(req(bytes([TOUCH_GET, touch_slot])))
+    return requests
 
 
 # ---------------------------------------------------------------------------
@@ -1039,6 +1129,17 @@ def initial_state() -> dict:
         "eq_subtype": None,
         "dsee": None,
         "connection_quality": None,
+        # Which audio-family subtype answered connection quality: 0x02 on the
+        # XM6, 0x00 on the XM5. None until a reply says.
+        "connection_quality_subtype": None,
+        # PipeWire's A2DP profiles for this card, best codec first, and the
+        # one in use. Empty when PipeWire has no card — the row stays hidden.
+        "codecs": [],
+        "a2dp_codec": None,
+        # v2 support-function lists and the general-setting slot that named
+        # itself the touch panel, once discovery has asked.
+        "functions": None,
+        "touch_slot": None,
         "listening_mode": None,
         # Multipoint peers and whichever one currently owns playback, both
         # filled from the PERIPHERAL device-list family on protocol v2.
@@ -1210,6 +1311,17 @@ def apply_payload_v2(state: dict, msg_type: int, payload: bytes) -> bool:
     # The multipoint device list rides message table 2 on v2, so it is read
     # here: the v1 parser handles MSG_COMMAND_2 only for voice notifications
     # and is never reached on a v2 link.
+    if code == SUPPORT_RET and len(payload) >= 3 and payload[1] == 0x00:
+        count = payload[2]
+        pairs = payload[3:]
+        if len(pairs) == 2 * count:
+            table = "table2" if msg_type == MSG_COMMAND_2 else "table1"
+            functions = dict(state.get("functions") or {})
+            functions[table] = sorted(set(pairs[0::2]))
+            state["functions"] = functions
+        if msg_type == MSG_COMMAND_2:
+            return state != before
+
     if msg_type == MSG_COMMAND_2:
         if code in (V2_PERI_RET, V2_PERI_NOTIFY):
             devices = parse_v2_device_list(payload)
@@ -1237,8 +1349,10 @@ def apply_payload_v2(state: dict, msg_type: int, payload: bytes) -> bool:
         sub = payload[1]
         if sub == V2_AUDIO_SUB_DSEE and len(payload) == 3 and payload[2] in (0, 1):
             state["dsee"] = payload[2] == 0x01
-        elif sub == V2_AUDIO_SUB_CONNECTION_QUALITY and len(payload) == 3 and payload[2] in (0, 1):
+        elif (sub in (V2_AUDIO_SUB_CONNECTION_QUALITY, V2_AUDIO_SUB_CONNECTION_MODE)
+              and len(payload) == 3 and payload[2] in (0, 1)):
             state["connection_quality"] = "stable" if payload[2] == 0x01 else "sound-quality"
+            state["connection_quality_subtype"] = sub
         elif sub == V2_AUDIO_SUB_UPMIX_CINEMA and len(payload) == 3:
             # Upmix Cinema is inverted: 0x00 means on.
             state["cinema_enabled"] = payload[2] == 0x00
@@ -1292,13 +1406,39 @@ def apply_payload_v2(state: dict, msg_type: int, payload: bytes) -> bool:
         subtype = payload[1]
         band_count = payload[3]
         if subtype in (0x00, 0x02, 0x04) and 4 + band_count <= len(payload):
-            # Six-band replies use the classic offset-ten layout; ten-band use six.
-            offset = 10 if band_count == 6 else V2_EQ_BAND_OFFSET
-            state["eq_preset"] = V2_EQ_PRESET_FROM_CODE.get(payload[2])
-            state["eq_bass"] = None
-            state["eq_bands"] = [payload[4 + i] - offset for i in range(band_count)]
+            # The XM5's subtype 0x00 six-band reply is the classic table
+            # (offset ten, clear-bass in its own field). Ten-band replies,
+            # and the XM6's subtype 0x04, use the v2 preset codes.
+            if subtype == 0x00 and band_count == 6:
+                state["eq_preset"] = EQ_PRESET_FROM_CODE.get(payload[2])
+                state["eq_bass"] = payload[4] - 10
+                state["eq_bands"] = [payload[5 + i] - 10 for i in range(5)]
+            else:
+                offset = 10 if band_count == 6 else V2_EQ_BAND_OFFSET
+                state["eq_preset"] = V2_EQ_PRESET_FROM_CODE.get(payload[2])
+                state["eq_bass"] = None
+                state["eq_bands"] = [payload[4 + i] - offset for i in range(band_count)]
             state["eq_band_count"] = band_count
             state["eq_subtype"] = subtype
+
+    elif code == SETTING_CAPABILITY_RET and len(payload) >= 5 and payload[1] in FN_GENERAL_SETTINGS:
+        # d1 <slot> <type> <?> <name length> <name>. Only a boolean slot that
+        # names itself the touch panel is taken; the rest of the feature set
+        # stays as the model table decided it.
+        name = payload[5:5 + payload[4]]
+        if payload[2] == 0x00 and name == TOUCH_PANEL_SETTING:
+            state["touch_slot"] = payload[1]
+            features = list(state.get("features") or [])
+            if "touch-sensor" not in features:
+                features.append("touch-sensor")
+                features.sort()
+                state["features"] = features
+
+    elif (code in (TOUCH_RET, TOUCH_NOTIFY) and len(payload) == 4
+            and payload[1] == state.get("touch_slot") and payload[2] == 0x00
+            and payload[3] in (0x00, 0x01)):
+        # v2's general-setting on/off byte is inverted: 0x00 means on.
+        state["touch_sensor"] = payload[3] == 0x00
 
     elif code in (V2_SYSTEM_RET, V2_SYSTEM_NOTIFY) and len(payload) >= 2:
         sub = payload[1]
@@ -1611,6 +1751,153 @@ def bluetoothctl(*args: str, timeout: float = 5.0) -> str:
     except (OSError, subprocess.SubprocessError):
         return ""
     return done.stdout
+
+
+# ---------------------------------------------------------------------------
+# The audio codec, via PipeWire
+# ---------------------------------------------------------------------------
+#
+# The headphones report the codec but do not choose it: the computer does, and
+# on Omarchy that means PipeWire, which offers one A2DP profile per codec the
+# pair can use. Choosing a codec is choosing the card's profile. What is on
+# offer changes with the headphones' connection priority — a stable connection
+# stops offering LDAC — and profile names shift with it, so the list is read
+# fresh each time and codecs are matched by the name in the description.
+
+PACTL_CANDIDATES = ("/usr/bin/pactl", "/bin/pactl", "/usr/local/bin/pactl")
+PACTL_ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
+PROFILE_CODEC_RE = re.compile(r"\bcodec ([A-Za-z0-9][A-Za-z0-9 ._+-]*)\)$")
+# Best first, which is how the panel lists them.
+CODEC_ORDER = ("LDAC", "aptX HD", "aptX", "AAC", "LC3", "SBC-XQ", "SBC")
+CODEC_SWITCH_TIMEOUT = 4.0
+# A new priority can take the audio link down for about seven seconds, and
+# reconnecting it ourselves costs a few more. The CLI waits this long so it
+# does not dial the headphones while the daemon still holds them.
+PRIORITY_SETTLE_TIMEOUT = 15.0
+PRIORITY_RENEGOTIATION_GRACE = 3.0
+DAEMON_REQUEST_TIMEOUT = 30.0
+AUDIO_SINK_UUID = "0000110b-0000-1000-8000-00805f9b34fb"
+
+
+def find_executable(candidates: tuple[str, ...]) -> str | None:
+    for candidate in candidates:
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+PACTL = find_executable(PACTL_CANDIDATES)
+
+
+def pactl(*args: str, timeout: float = 3.0) -> str | None:
+    """pactl's output, or None if it is missing, failed, or took too long.
+
+    It runs from its absolute path with PATH, LC_ALL and a verified
+    XDG_RUNTIME_DIR only — the same hardening bluetoothctl gets, plus the
+    runtime directory PipeWire's socket lives in.
+    """
+    if PACTL is None:
+        return None
+    env = dict(PACTL_ENV)
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime and is_private_dir(runtime):
+        env["XDG_RUNTIME_DIR"] = runtime
+    try:
+        done = subprocess.run(
+            [PACTL, *args],
+            check=False, capture_output=True, text=True, timeout=timeout, env=env,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def bluez_card(address: str) -> dict | None:
+    """PipeWire's card for these headphones, as pactl describes it."""
+    try:
+        cards = json.loads(pactl("--format=json", "list", "cards") or "[]")
+    except ValueError:
+        return None
+    for card in cards if isinstance(cards, list) else []:
+        if not isinstance(card, dict) or not str(card.get("name", "")).startswith("bluez_card."):
+            continue
+        properties = card.get("properties")
+        if isinstance(properties, dict) and str(properties.get("api.bluez5.address", "")).lower() == address.lower():
+            return card
+    return None
+
+
+def a2dp_profiles(card: dict) -> dict[str, str]:
+    """codec -> profile, for the playback profiles the card can switch to now."""
+    found = {}
+    profiles = card.get("profiles")
+    for name, profile in (profiles.items() if isinstance(profiles, dict) else ()):
+        if not str(name).startswith("a2dp-sink") or not isinstance(profile, dict):
+            continue
+        if profile.get("available") is False:
+            continue
+        match = PROFILE_CODEC_RE.search(str(profile.get("description", "")))
+        if match:
+            found.setdefault(match.group(1), str(name))
+    return found
+
+
+def codec_rank(codec: str) -> int:
+    return CODEC_ORDER.index(codec) if codec in CODEC_ORDER else len(CODEC_ORDER)
+
+
+def audio_codecs(address: str) -> dict:
+    """The codecs PipeWire offers for these headphones and the one in use.
+
+    Empty when PipeWire has no card for them — not connected for audio, or no
+    pactl — which hides the control rather than offering one that cannot work.
+    """
+    card = bluez_card(address)
+    if card is None:
+        return {"codecs": [], "a2dp_codec": None}
+    profiles = a2dp_profiles(card)
+    active = card.get("active_profile")
+    return {
+        "codecs": sorted(profiles, key=codec_rank),
+        "a2dp_codec": next((codec for codec, name in profiles.items() if name == active), None),
+    }
+
+
+def switch_codec(address: str, codec: str, clock=time.monotonic, sleep=time.sleep) -> None:
+    card = bluez_card(address)
+    profiles = a2dp_profiles(card) if card else {}
+    if codec not in profiles:
+        offered = ", ".join(sorted(profiles, key=codec_rank)) or "none"
+        raise ValueError(f"{codec} is not on offer for these headphones right now (offered: {offered})")
+    if pactl("set-card-profile", card["name"], profiles[codec]) is None:
+        raise ValueError(f"PipeWire refused to switch to {codec}")
+    # pactl returns before the switch happens, and a switch that fails is only
+    # reported in PipeWire's log, so it counts once the card says so. The usual
+    # failure is another Bluetooth device already streaming with that codec.
+    deadline = clock() + CODEC_SWITCH_TIMEOUT
+    while clock() < deadline:
+        sleep(0.25)
+        if audio_codecs(address)["a2dp_codec"] == codec:
+            return
+    raise ValueError(f"PipeWire could not switch to {codec}; another Bluetooth device may be using it")
+
+
+def reconnect_audio(address: str) -> None:
+    """Take the audio profile down and up again, leaving the control link be."""
+    bluetoothctl("disconnect", address, AUDIO_SINK_UUID, timeout=10.0)
+    bluetoothctl("connect", address, AUDIO_SINK_UUID, timeout=15.0)
+
+
+def wire_codec(name: str | None) -> int:
+    """The codec byte the headphones report for a PipeWire codec name.
+
+    SBC-XQ is still SBC on the wire: the headphones do not have a separate
+    code for the extra-quality variant.
+    """
+    return {
+        "LDAC": 0x10, "AAC": 0x02, "SBC": 0x01, "SBC-XQ": 0x01,
+        "aptX": 0x20, "aptX HD": 0x21,
+    }.get(name or "", 0x01)
 
 
 INFO_MAX_LINES = 256  # one device's `bluetoothctl info` is a few dozen lines
@@ -2005,6 +2292,15 @@ class NotConnected(Exception):
     pass
 
 
+class Reconnecting(Exception):
+    """The headphones dropped the link on purpose, to apply a change.
+
+    Turning the XM5 touch panel off is the case that does this. It is not a
+    failure: the write was accepted, and the daemon brings the link back the
+    way it does for any other drop.
+    """
+
+
 class Transport:
     """The bytes-moving half of a Link.
 
@@ -2187,6 +2483,12 @@ class Link:
         # Set when a Background-music write raises: the daemon reads it in
         # lose_link to explain a link the write took down (see BGM_WRITE_KEYS).
         self.interrupted_key: str | None = None
+        # Answers queued by dispatch, and whether a confirmation the headphones
+        # asked for may be given. apply_setting arms confirm_alerts only for
+        # the touch-panel-off sequence.
+        self._outbox: list[tuple[int, bytes]] = []
+        self.confirm_alerts = False
+        self.expect_drop = False
 
     # The socket stays reachable under its old name: the daemon selects on it
     # and the tests stand streams in for it. It lives on the transport.
@@ -2408,6 +2710,7 @@ class Link:
                 return True
             self._ack(seq)
             self.dispatch(msg_type, payload)
+            self._flush()
         return False
 
     # -- conversation -------------------------------------------------------
@@ -2420,6 +2723,13 @@ class Link:
         and OSError, so an unexpected parser error is traced and dropped here
         rather than allowed to take the daemon down over one frame.
         """
+        if self.confirm_alerts and payload:
+            answer = alert_confirmation(msg_type, payload)
+            if answer is not None:
+                self._outbox.append(answer)
+                if len(payload) >= 3 and payload[2] == ALERT_TOUCH_PANEL_OFF_RECONNECT:
+                    self.expect_drop = True
+        codec = self.state.get("codec")
         try:
             changed = self.adapter.apply(self.state, msg_type, payload)
         except Exception as exc:
@@ -2429,6 +2739,10 @@ class Link:
                       msg_type, payload.hex(), exc, exc_info=True)
             return
         if changed:
+            # A new codec means the audio link was renegotiated, and what
+            # PipeWire offers may have changed with it.
+            if self.state.get("codec") != codec:
+                self.read_audio_codecs()
             self.notify_change()
 
     def notify_change(self) -> None:
@@ -2457,6 +2771,17 @@ class Link:
                 continue
             self._ack(seq)
             self.dispatch(msg_type, payload)
+            self._flush()
+
+    def _flush(self) -> None:
+        """Send what dispatch queued.
+
+        Not from inside dispatch itself: a write still waiting for its
+        acknowledgement must not start another.
+        """
+        while self._outbox:
+            msg_type, payload = self._outbox.pop(0)
+            self.write(msg_type, payload)
 
     def request(self, requests: list[tuple[int, bytes]], settle: float = 0.25) -> None:
         for msg_type, payload in requests:
@@ -2464,8 +2789,68 @@ class Link:
         self.pump(settle)
 
     def refresh(self) -> dict:
+        if self.protocol == "v2" and self.state.get("functions") is None:
+            self.discover_capabilities()
         self.request(self.adapter.refresh_requests(self.state), settle=0.6)
+        self.read_audio_codecs()
         return self.state
+
+    def discover_capabilities(self) -> None:
+        """Read the v2 support lists and find the touch-panel slot, if any.
+
+        A device that does not answer leaves an empty list, so the next
+        refresh does not ask again. The model feature table is not replaced:
+        listening mode and multipoint stay as the table offered them, and the
+        touch panel is added only when a slot names itself.
+        """
+        if self.protocol != "v2":
+            return
+        self.request(v2_discovery_requests(), settle=0.4)
+        if self.state.get("functions") is None:
+            self.state["functions"] = {}
+        slots = v2_capability_requests(self.state)
+        if slots:
+            self.request(slots, settle=0.4)
+
+    def read_audio_codecs(self) -> None:
+        """Fill `codecs` and `a2dp_codec` from the stand-in, or from PipeWire."""
+        device = getattr(self, "device", None)
+        if device is not None and hasattr(device, "a2dp_codecs"):
+            codecs = list(device.a2dp_codecs())
+            current = getattr(device, "a2dp_codec", None)
+            if current not in codecs:
+                current = codecs[0] if codecs else None
+                device.a2dp_codec = current
+            self.state["codecs"] = codecs
+            self.state["a2dp_codec"] = current
+            return
+        if self.address:
+            self.state.update(audio_codecs(self.address))
+
+    def _codec_requests(self) -> list[tuple[int, bytes]]:
+        if self.protocol == "v2":
+            return [v2_audio_codec_get()]
+        return [req(bytes([CODEC_GET, 0x00]))]
+
+    def select_codec(self, codec: str) -> None:
+        """Switch the A2DP profile, then ask the headphones what they settled on."""
+        device = getattr(self, "device", None)
+        if device is not None and hasattr(device, "a2dp_codecs"):
+            offered = list(device.a2dp_codecs())
+            if codec not in offered:
+                raise ValueError(
+                    f"{codec} is not on offer for these headphones right now "
+                    f"(offered: {', '.join(offered) or 'none'})"
+                )
+            device.a2dp_codec = codec
+            self.read_audio_codecs()
+            self.request(self._codec_requests())
+            return
+        try:
+            switch_codec(self.address, codec)
+        finally:
+            self.read_audio_codecs()
+        self.request(self._codec_requests())
 
     def _select_subtype(self, candidates: tuple[int, ...], getter,
                         state_key: str, default: int | None) -> int | None:
@@ -2514,6 +2899,19 @@ class Link:
         return self._select_subtype(
             (V2_AUDIO_SUB_BGM, V2_AUDIO_SUB_BGM_ALT), v2_bgm_get, "bgm_subtype",
             V2_AUDIO_SUB_BGM)
+
+    def select_connection_quality_subtype(self) -> int | None:
+        """Ask which connection-priority dialect this device answers.
+
+        The WH-1000XM6 answers subtype 0x02. The WH-1000XM5 answers subtype
+        0x00 and ignores 0x02. The first one whose reply lands wins, so an
+        XM6 that also answered the older subtype would still be spoken to as
+        an XM6.
+        """
+        return self._select_subtype(
+            (V2_AUDIO_SUB_CONNECTION_QUALITY, V2_AUDIO_SUB_CONNECTION_MODE),
+            v2_connection_quality_get, "connection_quality_subtype",
+            V2_AUDIO_SUB_CONNECTION_QUALITY)
 
     def poll_requests(self) -> list[tuple[int, bytes]]:
         return self.adapter.poll_requests(self.state)
@@ -2609,18 +3007,26 @@ class V2Protocol(Protocol):
     def negotiate(self, link: Link) -> None:
         # v2 reuses opcodes across features and tells them apart by subtype, so
         # each subtype-keyed family is asked which dialect it answers first.
+        # Support lists come first: the touch-panel slot is one of them.
+        link.discover_capabilities()
         link.select_asc_subtype()
         link.select_eq_subtype()
         link.select_bgm_subtype()
+        link.select_connection_quality_subtype()
 
     def refresh_requests(self, state: dict) -> list[tuple[int, bytes]]:
-        # Subtype 0x00 is a real equalizer dialect, so it must not be
-        # collapsed by a truthiness fallback; only a missing one defaults.
+        # Subtype 0x00 is a real equalizer dialect and a real connection-quality
+        # dialect, so neither may be collapsed by a truthiness fallback; only a
+        # missing one defaults.
         eq_subtype = state.get("eq_subtype")
+        quality = state.get("connection_quality_subtype")
         return v2_refresh_requests(
             state.get("asc_subtype") or V2_ASC_SUBTYPE_QUERY,
             eq_subtype=V2_EQ_SUBTYPE_DEFAULT if eq_subtype is None else eq_subtype,
             bgm_subtype=state.get("bgm_subtype") or V2_AUDIO_SUB_BGM,
+            connection_subtype=(V2_AUDIO_SUB_CONNECTION_QUALITY if quality is None
+                                else quality),
+            touch_slot=state.get("touch_slot"),
         )
 
     def poll_requests(self, state: dict) -> list[tuple[int, bytes]]:
@@ -2636,6 +3042,16 @@ class V2Protocol(Protocol):
         return setting_requests_v2(state, key, value)
 
     def power_off(self, link: Link) -> None:
+        # Verified on a WH-1000XM5 (firmware 2.5.1). The XM6 command set does
+        # not offer it; a device that answered the XM5 connection-quality
+        # subtype is spoken to the same way.
+        name = str(link.state.get("name") or "").upper()
+        xm5 = "1000XM5" in name or (
+            link.state.get("connection_quality_subtype") == V2_AUDIO_SUB_CONNECTION_MODE
+        )
+        if xm5:
+            link.write(MSG_COMMAND_1, bytes([V2_POWER_OFF, 0x03, 0x01]))
+            return
         raise ValueError("turning the headphones off is not supported over v2")
 
 
@@ -2656,6 +3072,11 @@ SETTING_KEYS = sorted(list(BOOL_SETTINGS) + [
     "stc-sensitivity", "stc-timeout", "stc-focus-on-voice", "voice-notifications",
     "connection-quality", "listening-mode", "bgm-room-size", "playback-source",
 ])
+# `priority` is the XM5 name for connection-quality. `codec` is not a
+# headphone command at all: PipeWire chooses it. Both are accepted by the CLI
+# and are not part of SETTING_KEYS, which is the headphone command set the
+# builders and the stubborn probes walk.
+CLI_SETTING_KEYS = sorted(set(SETTING_KEYS) | {"codec", "priority"})
 
 
 def parse_bool(value, current=None) -> bool:
@@ -2700,7 +3121,9 @@ SETTING_FEATURES = {
 # Setting keys that only exist on one generation. The feature list normally
 # gates them, but a stale or missing list must not let a write cross protocols,
 # so each builder refuses the other side's keys outright.
-V1_ONLY_SETTINGS = {"touch-sensor"}
+# Touch exists on both: v1's fixed slot (WH-1000XM3) and v2's named
+# general-setting slot (WH-1000XM5). Nothing is refused only for being touch.
+V1_ONLY_SETTINGS: frozenset[str] = frozenset()
 V2_ONLY_SETTINGS = {"connection-quality", "listening-mode", "bgm-room-size", "playback-source"}
 
 # The fields both builders read before they branch on the key: the resolved
@@ -2756,6 +3179,8 @@ def _setting_context(state: dict, key: str, generation: str,
 
 def setting_requests(state: dict, key: str, value) -> list[tuple[int, bytes]]:
     """Turn one setting change into the requests that carry it."""
+    if key == "priority":
+        key = "connection-quality"
     ctx = _setting_context(state, key, "v1", V2_ONLY_SETTINGS, V1_FEATURES)
     if key == "auto-power-off" and str(value) not in ("off", "when-taken-off") \
             and "auto-power-off-timer" not in ctx.features:
@@ -2822,6 +3247,8 @@ def setting_requests_v2(state: dict, key: str, value) -> list[tuple[int, bytes]]
     ambient-sound changes under a subtype that does not carry the whole state,
     so the authoritative answer is asked for rather than inferred.
     """
+    if key == "priority":
+        key = "connection-quality"
     ctx = _setting_context(state, key, "v2", V1_ONLY_SETTINGS, V2_FEATURES)
     if key == "stc-focus-on-voice":
         # v1-only, but it maps to the shared speak-to-chat feature, so it needs its own refusal.
@@ -2857,7 +3284,12 @@ def setting_requests_v2(state: dict, key: str, value) -> list[tuple[int, bytes]]
 
     if key == "eq-bands":
         numbers = [int(v) for v in re.split(r"[,\s]+", str(value).strip()) if v]
-        if len(numbers) != V2_EQ_BAND_COUNT:
+        if ctx.eq_subtype == 0x00:
+            if len(numbers) != 6:
+                raise ValueError(
+                    "eq-bands takes 6 values: clear-bass and 5 bands, each -10..10"
+                )
+        elif len(numbers) != V2_EQ_BAND_COUNT:
             raise ValueError(
                 f"eq-bands takes {V2_EQ_BAND_COUNT} values, each "
                 f"{V2_EQ_BAND_MIN}..{V2_EQ_BAND_MAX}"
@@ -2901,7 +3333,26 @@ def setting_requests_v2(state: dict, key: str, value) -> list[tuple[int, bytes]]
         return [v2_dsee_request(enabled), v2_dsee_get()]
 
     if key == "connection-quality":
-        return [v2_connection_quality_request(str(value)), v2_connection_quality_get()]
+        subtype = state.get("connection_quality_subtype")
+        if subtype is None:
+            subtype = V2_AUDIO_SUB_CONNECTION_QUALITY
+        return [v2_connection_quality_request(str(value), subtype),
+                v2_connection_quality_get(subtype)]
+
+    if key == "touch-sensor":
+        slot = state.get("touch_slot")
+        if slot is None:
+            raise ValueError(
+                f"{state.get('name') or 'this device'} has no touch-panel slot"
+            )
+        enabled = parse_bool(value, state.get("touch_sensor"))
+        # Inverted, like the rest of v2's on/off bytes: 0x00 turns the panel on.
+        change = req(bytes([TOUCH_SET, slot, 0x00, 0x00 if enabled else 0x01]))
+        if enabled:
+            return [change, req(bytes([TOUCH_GET, slot]))]
+        # Off is refused unless the headphones can ask for confirmation first,
+        # and they only ask once alerts are enabled.
+        return [req(bytes([ALERT_SET_STATUS, ALERT_FIXED_MESSAGE, 0x00])), change]
 
     if key == "playback-source":
         # Hand playback to one multipoint peer, then re-read the list so the
@@ -2976,12 +3427,72 @@ def _settle_pending(link: Link, key: str, reason: str | None = None) -> None:
     link.notify_change()
 
 
+def settle_priority(link: Link, codecs_before: list) -> None:
+    """See a new priority through to the codecs PipeWire offers.
+
+    The headphones change what they offer at once, but PipeWire learns what a
+    device offers only when the audio link is set up. Sometimes the headphones
+    take that link down and back up on their own — a WH-1000XM5 moving to a
+    stable connection does, and PipeWire's card is gone for several seconds —
+    and sometimes they do not, and LDAC stays missing after moving back to
+    sound quality until something reconnects. So give them a moment to start,
+    and reconnect the audio profile if they have not.
+    """
+    started = time.monotonic()
+    reconnected = False
+    previous = None
+    while True:
+        link.read_audio_codecs()
+        codecs = link.state.get("codecs")
+        # Changed, and the same on two reads running: PipeWire fills the list
+        # one profile at a time as the link comes back. A stand-in answers
+        # immediately, so one changed read is enough.
+        if codecs and codecs != codecs_before and (codecs == previous or link.answers_immediately):
+            break
+        previous = codecs
+        elapsed = time.monotonic() - started
+        if link.answers_immediately or not codecs_before or elapsed >= PRIORITY_SETTLE_TIMEOUT:
+            break
+        if not reconnected and codecs == codecs_before and elapsed >= PRIORITY_RENEGOTIATION_GRACE:
+            reconnect_audio(link.address)
+            reconnected = True
+            continue
+        link.pump(0.5)
+    for _ in range(4):
+        link.request(link._codec_requests())
+        if link.state.get("codec") not in (None, "unknown") or link.answers_immediately:
+            break
+        link.pump(1.0)
+
+
 def apply_setting(link: Link, key: str, value) -> dict:
+    if key == "priority":
+        # The XM5's name for connection quality. One row, one pending key.
+        key = "connection-quality"
+    if key == "codec":
+        # Not a headphone command: PipeWire's A2DP profile.
+        _mark_pending(link, key)
+        try:
+            link.select_codec(str(value))
+        except Exception:
+            _settle_pending(link, key)
+            raise
+        if link.state.get("a2dp_codec") == str(value):
+            _settle_pending(link, key)
+        else:
+            _settle_pending(link, key, "PipeWire did not switch to " + str(value))
+        return link.state
+
     requests = link.adapter.setting_requests(link.state, key, value)
     # The request list is built (and may refuse the key) before anything is
     # marked: a setting the builder rejects never claims to be in flight.
     _mark_pending(link, key)
     link.interrupted_key = None
+    link.confirm_alerts = any(
+        msg_type == MSG_COMMAND_1 and payload and payload[0] == ALERT_SET_STATUS
+        for msg_type, payload in requests
+    )
+    link.expect_drop = False
     before = dict(link.state)
     try:
         for msg_type, payload in requests:
@@ -3006,6 +3517,17 @@ def apply_setting(link: Link, key: str, value) -> dict:
             _settle_pending(link, key)
         else:
             _settle_pending(link, key, f"the headphones did not change {key}")
+        if (key == "connection-quality"
+                and link.state.get("connection_quality") != before.get("connection_quality")):
+            settle_priority(link, list(before.get("codecs") or []))
+    except (NotConnected, OSError):
+        if link.expect_drop:
+            _settle_pending(link, key)
+            raise Reconnecting(f"the headphones are reconnecting to apply {key}") from None
+        if key in BGM_WRITE_KEYS:
+            link.interrupted_key = key
+        _settle_pending(link, key)
+        raise
     except Exception:
         # A write or pump that raises after the mark must not leave the key in
         # pending with no expiry and no settle: drop it (publishing the
@@ -3018,6 +3540,8 @@ def apply_setting(link: Link, key: str, value) -> dict:
             link.interrupted_key = key
         _settle_pending(link, key)
         raise
+    finally:
+        link.confirm_alerts = False
     return link.state
 
 
@@ -3092,6 +3616,9 @@ class DemoDevice:
         self.auto_power_off = (0x11, 0x00)
         self.touch_sensor = True
         self.voice_notifications = True
+        # The codec the computer has selected. PipeWire is not here, so the
+        # stand-in keeps the list the panel would otherwise read from pactl.
+        self.a2dp_codec = "LDAC"
         # Opt-in no-move mode for the write-then-verify tests: acknowledge a
         # write and answer with the current value without changing it, the way
         # a headset does when it discards a write it ACKs. Off by default, so
@@ -3129,7 +3656,7 @@ class DemoDevice:
             version = b"2.5.0"
             return [req(bytes([FW_VERSION_REPLY, 0x02, len(version)]) + version)]
         if code == CODEC_GET:
-            return [req(bytes([CODEC_RET, 0x00, 0x10]))]
+            return [req(bytes([CODEC_RET, 0x00, wire_codec(self.a2dp_codec)]))]
         if code == BATTERY_GET:
             return [req(bytes([BATTERY_RET, BATTERY_SINGLE, self.battery, 0x01 if self.charging else 0x00]))]
         if code == NC_OPTIMIZER_STATE_GET:
@@ -3183,6 +3710,9 @@ class DemoDevice:
             return [req(bytes([TOUCH_RET, 0xD2, 0x01, 0x01 if self.touch_sensor else 0x00]))]
 
         return []
+
+    def a2dp_codecs(self) -> list[str]:
+        return ["LDAC", "AAC", "SBC"]
 
 
 class DemoLink(Link):
@@ -3256,6 +3786,7 @@ class DemoDeviceV2:
         # Opt-in no-move mode for the write-then-verify tests, off by default;
         # see DemoDevice.stubborn.
         self.stubborn = False
+        self.a2dp_codec = "LDAC"
 
     def device_list(self) -> bytes:
         """The multipoint list, shaped the way parse_v2_device_list reads it.
@@ -3402,7 +3933,7 @@ class DemoDeviceV2:
                                0x01 if self.charging else 0x00]))]
 
         if code == V2_AUDIO_CODEC_GET:
-            return [req(bytes([V2_AUDIO_CODEC_RET, 0x02, 0x10]))]
+            return [req(bytes([V2_AUDIO_CODEC_RET, 0x02, wire_codec(self.a2dp_codec)]))]
 
         if code == FW_VERSION_REQUEST:
             version = b"3.0.0"
@@ -3464,6 +3995,129 @@ class DemoDeviceV2:
 
         return []
 
+    def a2dp_codecs(self) -> list[str]:
+        # A stable connection takes LDAC off the table, as it does on the XM5.
+        if self.connection_quality == V2_CONNECTION_QUALITY_STABLE:
+            return ["SBC-XQ", "SBC"]
+        return ["LDAC", "SBC-XQ", "SBC"]
+
+
+class DemoDeviceXM5(DemoDeviceV2):
+    """Answers the way a WH-1000XM5 on firmware 2.5.1 does.
+
+    Same v2 framing as the XM6 stand-in, with the layouts that headphones
+    actually sent: classic six-band equalizer on subtype 0x00, connection
+    priority on audio subtype 0x00, ambient sound on subtype 0x17, and a
+    touch panel found by the name of general-setting slot 0xD1. Turning that
+    panel off is answered with a confirmation alert, not by changing at once.
+    """
+
+    # (function, priority) pairs, exactly as a WH-1000XM5 listed them.
+    TABLE1 = bytes.fromhex(
+        "10 ff 12 ff 13 ff 14 ff 23 ff 25 21 20 ff 27 ff d1 19 32 26 50 0a 6b 06 70 01"
+        " 90 ff a1 0b c1 ff c2 ff e1 0d e2 0f f4 14 93 ff 69 1a d2 12 f9 27 b0 28 b2 2b"
+        " b6 2a f1 23 fd 1b fc 09 b8 ff b7 ff 19 ff")
+    TABLE2 = bytes.fromhex("41 25 50 ff f2 ff 32 03 31 ff f8 1e")
+
+    def __init__(self):
+        super().__init__()
+        self.battery = 64
+        self.level = 15
+        self.subtype = 0x17
+        self.eq_preset = EQ_PRESETS["off"]
+        self.eq_bands = [0] * 6
+        self.dsee = False
+        self.connection_quality = V2_CONNECTION_QUALITY_SOUND
+        self.touch_panel = True
+        self.alerts = False
+        self.voice_notifications = True
+
+    def a2dp_codecs(self) -> list[str]:
+        if self.connection_quality == V2_CONNECTION_QUALITY_STABLE:
+            if self.a2dp_codec == "LDAC":
+                self.a2dp_codec = "SBC-XQ"
+            return ["SBC-XQ", "SBC"]
+        return ["LDAC", "SBC-XQ", "SBC"]
+
+    def equalizer(self) -> bytes:
+        return bytes([V2_EQ_RET, 0x00, self.eq_preset, 0x06] + [b + 10 for b in self.eq_bands])
+
+    def respond(self, msg_type: int, payload: bytes) -> list[tuple[int, bytes]]:
+        if not payload:
+            return []
+        code, sub = payload[0], (payload[1] if len(payload) > 1 else 0)
+
+        if msg_type == MSG_COMMAND_2:
+            if code == SUPPORT_GET:
+                return [(MSG_COMMAND_2, bytes([SUPPORT_RET, 0x00, len(self.TABLE2) // 2]) + self.TABLE2)]
+            return super().respond(msg_type, payload)
+
+        if code == SUPPORT_GET:
+            return [req(bytes([SUPPORT_RET, 0x00, len(self.TABLE1) // 2]) + self.TABLE1)]
+
+        if code == FW_VERSION_REQUEST:
+            version = b"2.5.1"
+            return [req(bytes([FW_VERSION_REPLY, 0x02, len(version)]) + version)]
+
+        if code in (V2_AUDIO_GET, V2_AUDIO_SET) and sub == V2_AUDIO_SUB_CONNECTION_MODE:
+            if code == V2_AUDIO_SET and not self.stubborn and len(payload) >= 3 \
+                    and payload[2] in (V2_CONNECTION_QUALITY_SOUND, V2_CONNECTION_QUALITY_STABLE):
+                self.connection_quality = payload[2]
+            return [req(bytes([V2_AUDIO_RET, sub, self.connection_quality]))]
+
+        if code in (V2_AUDIO_GET, V2_AUDIO_SET) and sub == V2_AUDIO_SUB_CONNECTION_QUALITY:
+            # The XM5 does not speak the XM6 subtype. Silence is how the probe
+            # learns to try 0x00 instead.
+            return []
+
+        if code in (V2_EQ_GET, V2_EQ_SET) and sub == 0x00:
+            if code == V2_EQ_SET and not self.stubborn and len(payload) >= 4:
+                self.eq_preset = payload[2]
+                if payload[3] == 0x06 and len(payload) >= 10:
+                    self.eq_bands = [payload[4 + i] - 10 for i in range(6)]
+            return [req(self.equalizer())]
+
+        if code in (V2_EQ_GET, V2_EQ_SET):
+            return []
+
+        if code in (V2_ASC_GET, V2_ASC_SET) and sub not in (0x17,):
+            return []
+
+        if code == SETTING_CAPABILITY_GET and sub == 0xD1:
+            return [req(bytes([SETTING_CAPABILITY_RET, sub, 0x00, 0x01, len(TOUCH_PANEL_SETTING)])
+                        + TOUCH_PANEL_SETTING + b"\x00")]
+        if code == SETTING_CAPABILITY_GET and sub == 0xD2:
+            name = b"MULTIPOINT_SETTING"
+            return [req(bytes([SETTING_CAPABILITY_RET, sub, 0x00, 0x01, len(name)]) + name)]
+        if code == TOUCH_GET and sub == 0xD1:
+            return [req(bytes([TOUCH_RET, sub, 0x00, 0x00 if self.touch_panel else 0x01]))]
+        if code == TOUCH_SET and sub == 0xD1 and len(payload) >= 4:
+            if self.stubborn:
+                return [req(bytes([TOUCH_NOTIFY, sub, 0x00, 0x00 if self.touch_panel else 0x01]))]
+            if payload[3] == 0x00:
+                self.touch_panel = True
+                return [req(bytes([TOUCH_NOTIFY, sub, 0x00, 0x00]))]
+            if self.alerts:
+                return [req(bytes([ALERT_NOTIFY, ALERT_FIXED_MESSAGE,
+                                   ALERT_TOUCH_PANEL_OFF_RECONNECT, 0x01]))]
+            return [req(bytes([TOUCH_NOTIFY, sub, 0x00, 0x00 if self.touch_panel else 0x01]))]
+        if code == ALERT_SET_STATUS and sub == ALERT_FIXED_MESSAGE and len(payload) >= 3:
+            self.alerts = payload[2] == 0x00
+            return []
+        if (code == ALERT_SET_PARAM and sub == ALERT_FIXED_MESSAGE and len(payload) >= 4
+                and payload[2] == ALERT_TOUCH_PANEL_OFF_RECONNECT):
+            if payload[3] == 0x01 and not self.stubborn:
+                self.touch_panel = False
+            return [req(bytes([TOUCH_NOTIFY, 0xD1, 0x00, 0x00 if self.touch_panel else 0x01]))]
+
+        if code in (V2_AUDIO_GET, V2_AUDIO_SET) and sub in (
+                V2_AUDIO_SUB_BGM, V2_AUDIO_SUB_BGM_ALT, V2_AUDIO_SUB_UPMIX_CINEMA):
+            return []
+        if code in (V2_PERI_GET, V2_PERI_SET_EXTENDED):
+            return []
+
+        return super().respond(msg_type, payload)
+
 
 class DemoLinkV2(DemoLink):
     """A Link whose other end is a v2 stand-in device."""
@@ -3475,6 +4129,23 @@ class DemoLinkV2(DemoLink):
         self._set_protocol("v2")
         self.state["name"] = "WH-1000XM6 (demo)"
         self.state["features"] = features_for("WH-1000XM6", "v2")
+
+
+class DemoLinkXM5(DemoLink):
+    """A Link whose other end speaks the WH-1000XM5 dialect."""
+
+    def __init__(self, on_change=None, device=None):
+        super().__init__(on_change=on_change)
+        self.device = device if device is not None else DemoDeviceXM5()
+        self.transport = DemoTransport(self.device)
+        self._set_protocol("v2")
+        self.state["name"] = "WH-1000XM5 (demo)"
+        self.state["features"] = features_for("WH-1000XM5", "v2")
+        self.state["connected"] = True
+        # Preset so the first refresh asks the dialects this model answers.
+        self.state["asc_subtype"] = 0x17
+        self.state["eq_subtype"] = 0x00
+        self.state["connection_quality_subtype"] = V2_AUDIO_SUB_CONNECTION_MODE
 
 
 # ---------------------------------------------------------------------------
@@ -3981,6 +4652,10 @@ class Daemon:
             key, value = "nc", "cycle"
         else:
             key, value = request.get("key", ""), request.get("value")
+        # Codec is the computer's choice. It is not in either command set, so
+        # the generation check would refuse it.
+        if str(key) == "codec":
+            return None
         try:
             builder(known, key, value)
         except (ValueError, TypeError, ArithmeticError) as exc:
@@ -4060,6 +4735,12 @@ class Daemon:
 
         try:
             self.with_link(action)
+        except Reconnecting as exc:
+            # The write landed and the headphones dropped the link to apply it.
+            # Lose the socket so the next command reconnects, and report success.
+            self.lose_link(str(exc))
+            LOG.info("command applied: %s (%s)", _command_summary(request), exc)
+            return {"ok": True, "state": self.state()}
         except (ValueError, TypeError, ArithmeticError) as exc:
             LOG.error("command failed: %s: %s", _command_summary(request), exc)
             return {"ok": False, "error": str(exc), "state": self.state()}
@@ -4328,12 +5009,15 @@ def demo_mode() -> str | None:
     """Which command set the demo stands in for, or None when demos are off.
 
     "1" is the original setting and keeps the v1 stand-in; "v2" and "2" ask
-    for the v2 one. Any other truthy value is still a demo, so an old
-    SONY_HEADPHONES_DEMO=true behaves exactly as it always did.
+    for the WH-1000XM6 stand-in; "xm5" asks for the WH-1000XM5 one. Any other
+    truthy value is still a demo, so an old SONY_HEADPHONES_DEMO=true behaves
+    exactly as it always did.
     """
     setting = os.environ.get("SONY_HEADPHONES_DEMO", "")
     if setting in ("", "0"):
         return None
+    if setting.lower() == "xm5":
+        return "xm5"
     return "v2" if setting in ("v2", "2") else "v1"
 
 
@@ -4343,7 +5027,10 @@ def demo_link(on_change=None, device=None) -> Link:
     `device` reuses an existing stand-in so its values survive a dropped
     session, the way a real headset's stored settings do.
     """
-    if demo_mode() == "v2":
+    mode = demo_mode()
+    if mode == "xm5":
+        return DemoLinkXM5(on_change=on_change, device=device)
+    if mode == "v2":
         return DemoLinkV2(on_change=on_change, device=device)
     return DemoLink(on_change=on_change, device=device)
 
@@ -4381,6 +5068,9 @@ def direct(request: dict, preferred: str | None) -> dict:
             apply_command(link, request)
             LOG.info("command applied: %s (demo)", summary)
             return {"ok": True, "state": link.state}
+        except Reconnecting as exc:
+            LOG.info("command applied: %s (%s)", summary, exc)
+            return {"ok": True, "state": dict(link.state)}
         except (ValueError, TypeError, ArithmeticError) as exc:
             LOG.error("command failed: %s: %s", summary, exc)
             return {"ok": False, "error": str(exc), "state": dict(link.state)}
@@ -4402,6 +5092,9 @@ def direct(request: dict, preferred: str | None) -> dict:
         # close() below marks the link disconnected, so hand back a snapshot
         # taken while it is still live rather than the dict it mutates.
         return {"ok": True, "state": dict(link.state)}
+    except Reconnecting as exc:
+        LOG.info("command applied: %s (%s)", summary, exc)
+        return {"ok": True, "state": dict(link.state)}
     except (ValueError, TypeError, ArithmeticError) as exc:
         LOG.error("command failed: %s: %s", summary, exc)
         return {"ok": False, "error": str(exc), "state": dict(link.state)}
@@ -4415,7 +5108,10 @@ def direct(request: dict, preferred: str | None) -> dict:
 
 
 def run_request(request: dict, preferred: str | None) -> dict:
-    response = ask_daemon(request)
+    # Long enough for a priority change, which can take about fifteen seconds
+    # while PipeWire's card comes back. Giving up sooner dials the headphones
+    # while the daemon still holds them.
+    response = ask_daemon(request, timeout=DAEMON_REQUEST_TIMEOUT)
     if response is None:
         response = direct(request, preferred)
     return response
@@ -4452,6 +5148,9 @@ def describe(state: dict) -> str:
         add("Bands", prefix + " ".join(str(b) for b in state["eq_bands"]))
     add("DSEE Extreme", state.get("dsee"))
     add("Connection quality", state.get("connection_quality"))
+    add("Audio codec", state.get("a2dp_codec"))
+    if state.get("codecs"):
+        add("Codecs offered", ", ".join(state["codecs"]))
     add("Listening mode", state.get("listening_mode"))
     if state.get("listening_mode") == "background-music":
         add("  room", state.get("bgm_room_size"))
@@ -4653,8 +5352,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="sony-headphones",
         description=(
-            "Control Sony headphones over Bluetooth. Speaks protocol v1 "
-            "(WH-1000XM2/XM3/XM4) and v2 (WH-1000XM5/XM6, WF-1000XM5, LinkBuds, CH720N…)."
+            "Control Sony WH-1000XM4 (protocol v1), WH-1000XM5 and WH-1000XM6 "
+            "(protocol v2), plus WF-1000XM5, LinkBuds and WH-CH720N. "
+            "Codec is a PipeWire choice: `set codec LDAC` (also aptX HD, aptX, "
+            "AAC, LC3, SBC-XQ, SBC — only what the card offers right now). "
+            "Connection priority is `set connection-quality sound-quality|stable` "
+            "or the alias `set priority sound-quality|connection`. A stable "
+            "connection drops LDAC until the audio link renegotiates. The XM5 "
+            "speaks that command on audio subtype 0x00 and keeps the classic "
+            "equalizer; the XM6 speaks subtype 0x02 and the ten-band equalizer."
         ),
     )
     parser.add_argument("--address", help="Bluetooth MAC to use, if several are connected")
@@ -4665,7 +5371,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("watch", help="stream state changes as JSON lines").set_defaults(func=cmd_watch)
     sub.add_parser("cycle", help="cycle noise cancelling / ambient / off").set_defaults(func=cmd_cycle)
     sub.add_parser("probe", help="diagnose the connection").set_defaults(func=cmd_probe)
-    sub.add_parser("power-off", help="turn the headphones off").set_defaults(func=cmd_power_off)
+    sub.add_parser(
+        "power-off",
+        help="turn the headphones off (v1, and the WH-1000XM5)",
+    ).set_defaults(func=cmd_power_off)
     sub.add_parser("release", help="release the control session").set_defaults(func=cmd_release)
     sub.add_parser("reclaim", help="reconnect and hold the control session").set_defaults(func=cmd_reclaim)
 
@@ -4681,8 +5390,14 @@ def build_parser() -> argparse.ArgumentParser:
                         help="off, errors or all")
     logger.set_defaults(func=cmd_logging)
 
-    setter = sub.add_parser("set", help="change one setting")
-    setter.add_argument("key", choices=SETTING_KEYS, metavar="KEY", help=", ".join(SETTING_KEYS))
+    setter = sub.add_parser(
+        "set",
+        help="change one setting, the codec, or the connection priority",
+    )
+    setter.add_argument(
+        "key", choices=CLI_SETTING_KEYS, metavar="KEY",
+        help="a headphone setting, codec, or priority (alias of connection-quality)",
+    )
     setter.add_argument("value")
     setter.set_defaults(func=cmd_set)
 
