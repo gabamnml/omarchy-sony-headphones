@@ -214,8 +214,10 @@ Panel {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: Model.barText(sony.state, root.showBattery, root.vertical)
-    slotSize: Style.bar.iconSlot * (root.showBattery && !root.vertical && sony.showing ? 2 : 1)
+    text: Model.modeIcon(sony.mode, sony.showing)
+    labelText: root.showBattery && !root.vertical && sony.showing
+      ? Model.batteryText(sony.state.battery, false)
+      : ""
     tooltipText: Model.tooltip(sony.state) + "\n"
       + "Click: open panel · Right-click: cycle mode · Middle-click: refresh"
       + (sony.showing ? " · Wheel: ambient level" : "")

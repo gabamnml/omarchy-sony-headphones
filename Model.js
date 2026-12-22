@@ -331,13 +331,6 @@ function heroMeta(state) {
   return parts.join(" · ")
 }
 
-function barText(state, showBattery, vertical) {
-  var icon = modeIcon(state ? state.nc_mode : null, hasState(state))
-  if (!showBattery || vertical || !hasState(state)) return icon
-  var battery = batteryText(state.battery, false)
-  return battery === "" ? icon : battery + " " + icon
-}
-
 function tooltip(state) {
   if (!hasState(state)) return state && state.error ? state.error : "Sony headphones not connected"
   return deviceLabel(state) + " — " + heroMeta(state)
