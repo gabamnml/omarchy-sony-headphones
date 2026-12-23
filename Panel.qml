@@ -214,10 +214,22 @@ Panel {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: Model.modeIcon(sony.mode, sony.showing)
-    labelText: root.showBattery && !root.vertical && sony.showing
-      ? Model.batteryText(sony.state.battery, false)
-      : ""
+    // Omarchy 4.0 has no labelText; 4.5 supports it but does not
+    // reserve its width. Starting in 4.6 labelExtent handles that width.
+    readonly property bool supportsBatteryLabel: typeof button["labelText"] !== "undefined"
+    readonly property bool autoLabelWidth: typeof button["labelExtent"] !== "undefined"
+    readonly property string batteryLabel: Model.barBatteryLabel(sony.state, root.showBattery, root.vertical)
+
+    text: Model.barText(sony.state, !supportsBatteryLabel && root.showBattery, root.vertical)
+    slotSize: Style.bar.iconSlot * (batteryLabel !== "" && !autoLabelWidth ? 2 : 1)
+
+    // A static assignment to labelText would prevent loading on 4.0.
+    Binding {
+      target: button.supportsBatteryLabel ? button : null
+      property: "labelText"
+      value: button.batteryLabel
+      when: button.supportsBatteryLabel
+    }
     tooltipText: Model.tooltip(sony.state) + "\n"
       + "Click: open panel · Right-click: cycle mode · Middle-click: refresh"
       + (sony.showing ? " · Wheel: ambient level" : "")

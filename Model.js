@@ -331,6 +331,18 @@ function heroMeta(state) {
   return parts.join(" · ")
 }
 
+// Shared by the legacy one-glyph bar and hosts with a separate label.
+function barBatteryLabel(state, showBattery, vertical) {
+  if (!showBattery || vertical || !hasState(state)) return ""
+  return batteryText(state.battery, false)
+}
+
+function barText(state, showBattery, vertical) {
+  var icon = modeIcon(state ? state.nc_mode : null, hasState(state))
+  var battery = barBatteryLabel(state, showBattery, vertical)
+  return battery === "" ? icon : battery + " " + icon
+}
+
 function tooltip(state) {
   if (!hasState(state)) return state && state.error ? state.error : "Sony headphones not connected"
   return deviceLabel(state) + " — " + heroMeta(state)

@@ -22,7 +22,7 @@ const names = [
   "present", "hasState", "SESSION_IDLE_MIN", "SESSION_IDLE_MAX",
   "SESSION_IDLE_DEFAULT", "clampSessionIdle", "settingKeyForRow", "isPending",
   "refusedReason", "refusedSummary", "pausesLocalPlayback", "availabilityFor",
-  "eqBlockedByCodec"
+  "eqBlockedByCodec", "barBatteryLabel", "barText", "modeIcon"
 ]
 const Model = new Function(source + `\nreturn { ${names.join(", ")} }`)()
 
@@ -499,6 +499,30 @@ test("availabilityFor keeps the XM2 equalizer on SBC or an unknown codec", funct
     assert.deepEqual(Model.availabilityFor(state, "eq"),
                      { available: true, reason: "" }, String(codec))
     assert.equal(Model.eqBlockedByCodec(state), false, String(codec))
+  }
+})
+
+test("bar battery label respects state, orientation and setting", function() {
+  for (const state of [
+    null,
+    { connected: false, battery: 80 },
+    { connected: true, battery: null },
+    { connected: true },
+    { connected: true, battery: 0, nc_mode: "off" },
+    { connected: true, battery: 100, nc_mode: "ambient-sound" },
+    { connected: false, session: "released", battery: 42, nc_mode: "noise-cancelling" }
+  ]) {
+    for (const showBattery of [false, true]) {
+      for (const vertical of [false, true]) {
+        const connected = !!state && (state.connected || state.session === "released")
+        const expected = connected && showBattery && !vertical && state.battery != null
+          ? state.battery + "%" : ""
+        const icon = Model.modeIcon(state?.nc_mode, !!connected)
+        assert.equal(Model.barBatteryLabel(state, showBattery, vertical), expected)
+        assert.equal(Model.barText(state, showBattery, vertical), expected ? expected + " " + icon : icon)
+        assert.equal(Model.barText(state, false, vertical), icon)
+      }
+    }
   }
 })
 
